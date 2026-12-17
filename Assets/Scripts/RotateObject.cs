@@ -1,65 +1,119 @@
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
 public class RotateObject : MonoBehaviour
 {
-    public float radius = 250f;
-    public float smoothness = 25f;
+    public float sensitivity = 0.4f;
+    public float smoothness = 20f;
+    public float minPitch = -90f;
+    public float maxPitch = 90f;
 
+    private float targetYaw;
+    private float targetPitch;
+    private float currentYaw;
+    private float currentPitch;
+
+    private Quaternion initialRotation;
+    private Vector3 localVisualCenter;
     private Camera cam;
     private bool isDragging = false;
-    private Vector3 lastArcballDir;
-    private Quaternion targetRotation;
 
     void Start()
     {
         cam = Camera.main;
-        targetRotation = transform.rotation;
+        initialRotation = transform.rotation;
+        CalculateLocalCenter();
     }
 
-    void OnMouseDown()
+    private void CalculateLocalCenter()
     {
-        isDragging = true;
-        lastArcballDir = GetArcballDirection(Mouse.current.position.ReadValue());
-    }
+        List<Renderer> renderers = new List<Renderer>();
+        GetComponentsInChildren(true, renderers);
 
-    void Update()
-    {
-        if (Mouse.current.leftButton.wasReleasedThisFrame)
+        Bounds combinedBounds = new Bounds();
+        bool hasValidBounds = false;
+
+        for (int i = 0; i < renderers.Count; i++)
         {
-            isDragging = false;
+            Renderer r = renderers[i];
+            if (r == null) continue;
+            if (!(r is MeshRenderer) && !(r is SkinnedMeshRenderer)) continue;
+            if (r.GetComponent<ParticleSystem>() != null) continue;
+
+            Bounds b = r.bounds;
+            if (!IsFinite(b.center) || !IsFinite(b.size)) continue;
+            if (b.size.sqrMagnitude <= 1e-10f) continue;
+
+            if (!hasValidBounds)
+            {
+                combinedBounds = b;
+                hasValidBounds = true;
+            }
+            else
+            {
+                combinedBounds.Encapsulate(b);
+            }
         }
+
+        if (!hasValidBounds)
+        {
+            localVisualCenter = Vector3.zero;
+            return;
+        }
+
+        localVisualCenter = transform.InverseTransformPoint(combinedBounds.center);
+    }
+
+    private static bool IsFinite(Vector3 v)
+    {
+        return !float.IsNaN(v.x) && !float.IsNaN(v.y) && !float.IsNaN(v.z)
+            && !float.IsInfinity(v.x) && !float.IsInfinity(v.y) && !float.IsInfinity(v.z);
+    }
+
+    void LateUpdate()
+    {
+        bool rotatePressed = false;
+        Vector2 delta = Vector2.zero;
+
+        if (Touchscreen.current != null && Touchscreen.current.touches.Count >= 2)
+        {
+            var t0 = Touchscreen.current.touches[0];
+            var t1 = Touchscreen.current.touches[1];
+            if (t0.press.isPressed && t1.press.isPressed)
+            {
+                rotatePressed = true;
+                delta = (t0.delta.ReadValue() + t1.delta.ReadValue()) * 0.5f;
+            }
+        }
+        else if (Mouse.current != null && Mouse.current.rightButton.isPressed)
+        {
+            rotatePressed = true;
+            delta = Mouse.current.delta.ReadValue();
+        }
+
+        isDragging = rotatePressed;
 
         if (isDragging)
         {
-            Vector3 currentArcballDir = GetArcballDirection(Mouse.current.position.ReadValue());
-            Quaternion deltaRot = Quaternion.FromToRotation(lastArcballDir, currentArcballDir);
-
-            Vector3 worldAxis;
-            float angle;
-            deltaRot.ToAngleAxis(out angle, out worldAxis);
-
-            if (angle > 0.001f && angle < 179f)
-            {
-                worldAxis = cam.transform.TransformDirection(worldAxis);
-                targetRotation = Quaternion.AngleAxis(angle, worldAxis) * targetRotation;
-            }
-
-            lastArcballDir = currentArcballDir;
+            delta = Vector2.ClampMagnitude(delta, 60f);
+            targetYaw -= delta.x * sensitivity;
+            targetPitch += delta.y * sensitivity;
+            targetPitch = Mathf.Clamp(targetPitch, minPitch, maxPitch);
         }
 
-        transform.rotation = Quaternion.Slerp(transform.rotation, targetRotation, smoothness * Time.deltaTime);
-    }
+        currentYaw = Mathf.Lerp(currentYaw, targetYaw, smoothness * Time.deltaTime);
+        currentPitch = Mathf.Lerp(currentPitch, targetPitch, smoothness * Time.deltaTime);
 
-    private Vector3 GetArcballDirection(Vector2 mousePos)
-    {
-        Vector3 objScreenPos = cam.WorldToScreenPoint(transform.position);
-        Vector2 offset = (mousePos - new Vector2(objScreenPos.x, objScreenPos.y)) / radius;
+        Vector3 worldCenterBefore = transform.TransformPoint(localVisualCenter);
 
-        float distSq = offset.sqrMagnitude;
-        float z = distSq <= 1f ? Mathf.Sqrt(1f - distSq) : 0f;
+        Vector3 pitchAxis = cam != null ? cam.transform.right : Vector3.right;
+        Quaternion yawRot = Quaternion.AngleAxis(currentYaw, Vector3.up);
+        Quaternion pitchRot = Quaternion.AngleAxis(currentPitch, pitchAxis);
 
-        Vector3 dir = new Vector3(offset.x, offset.y, -z);
-        return dir.normalized;
+        transform.rotation = pitchRot * yawRot * initialRotation;
+
+        Vector3 worldCenterAfter = transform.TransformPoint(localVisualCenter);
+        transform.position += (worldCenterBefore - worldCenterAfter);
     }
 }
